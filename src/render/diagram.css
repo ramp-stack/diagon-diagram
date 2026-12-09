@@ -1,0 +1,33 @@
+text{font-family:Inter,-apple-system,BlinkMacSystemFont,Arial,sans-serif;fill:#292735}
+.background{fill:#fff}.heading{font-size:28px;font-weight:700}.legend{font-size:14px;fill:#524d60}
+.file-fill{fill:#a997c1;fill-opacity:.15;pointer-events:none}
+.file-outline{fill:none;stroke:#877b94;stroke-width:1.4;pointer-events:none}
+.file-path{fill:#53475f;pointer-events:none;font:600 14px "SFMono-Regular",Consolas,"Liberation Mono",monospace}
+.col{font-weight:650;fill:#423c54;font-size:16px}.caps{font-size:11px;font-weight:600;fill:#6c5f82}
+.name{font-weight:700;font-size:18px}.member,.value{font-family:'SFMono-Regular',Consolas,'Liberation Mono',monospace;font-size:12.7px}
+.hint{font-size:11.6px;fill:#695c80}.outline{fill:#f4f0fc;stroke:#9a82c2;stroke-width:1.3}
+.call-note{font-size:11.7px;fill:#853343}
+.method-description{font-size:13px;fill:#51475e}
+.definition-band,.callee-hit{fill:transparent}
+.method-definition.selected .definition-band,.method-definition:target .definition-band{
+  fill:#ffe6a5;stroke:#ab7730;stroke-width:1.4}
+.callee-link{cursor:pointer;text-decoration:underline;text-decoration-color:#ad6672}
+.callee-link:focus .callee-hit,.callee-link:hover .callee-hit{fill:#eadcf3}
+.callee-link:focus .call-note,.callee-link:hover .call-note{fill:#632033}
+.header-fill{fill:#e9e1f7}.rule{stroke:#a891ca;stroke-width:1}
+.edge path{fill:none;stroke-linejoin:round;stroke-linecap:round}.call{color:#b32e40}.build,.output{color:#15834c}
+.wire{stroke:currentColor;stroke-width:1.45;opacity:.67}.build .wire{stroke-dasharray:5 3}
+.edge-hit{stroke:transparent;stroke-width:7px;vector-effect:non-scaling-stroke;pointer-events:stroke}
+.edge{cursor:pointer}
+#connection-tip{pointer-events:none}
+#connection-tip rect{fill:#312a3e;stroke:white;stroke-width:1}
+#connection-tip text{fill:#fff;font:600 13px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+@media (hover:hover){
+  #connections:has(.edge:hover) .edge:not(:hover) .wire{opacity:.12}
+  .edge:hover .wire{stroke-width:3.5px;vector-effect:non-scaling-stroke;opacity:1}
+  .edge.call:hover .wire{marker-end:url(#red-highlight)}
+  .edge.build:hover .wire,.edge.output:hover .wire{marker-end:url(#green-highlight)}
+}
+.field-link,.return-link{cursor:pointer;fill:#11613b;text-decoration:underline}
+.field-link:focus,.field-link:hover,.return-link:focus,.return-link:hover{fill:#064829}
+.type-definition.selected .definition-band,.type-definition:target .definition-band{fill:#ffe6a5;stroke:#ab7730}

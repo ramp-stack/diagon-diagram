@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title><!-- title --></title>
+<style>
+html,body{margin:0;background:white;color:#332d40;font:14px Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{display:grid;place-items:center;width:max-content;min-width:100%;min-height:calc(100vh - 41px)}
+main svg{display:block}
+header{position:sticky;left:0;top:0;z-index:1;display:flex;align-items:center;gap:14px;width:100vw;height:41px;box-sizing:border-box;background:white;border-bottom:1px solid #dbd6e2;padding:6px 14px}
+header strong,#connection{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#zoom{display:flex;align-items:center;flex:none;margin-left:auto;gap:3px}
+button{cursor:pointer;background:white;color:inherit;border:1px solid #dbd6e2;border-radius:4px;height:28px;min-width:30px;font:inherit}
+#zoom-reset{font-variant-numeric:tabular-nums}
+@media print{header{display:none}}
+</style></head><body>
+<header><strong><!-- title --></strong><span id="connection"></span>
+<div id="zoom" role="group" aria-label="Diagram zoom"><button id="zoom-out" aria-label="Zoom out">−</button>
+<button id="zoom-reset" aria-label="Reset zoom to 100%">100%</button><button id="zoom-in" aria-label="Zoom in">+</button></div></header>
+<main><!-- diagram --></main></body></html>
