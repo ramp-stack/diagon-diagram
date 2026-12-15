@@ -7,31 +7,10 @@ pub struct Target {
     pub library: bool,
 }
 
-#[derive(Default)]
-pub struct Graph {
-    pub files: Vec<String>,
-    pub nodes: Vec<Node>,
-    pub edges: Vec<Edge>,
-    pub suppressed_targets: HashSet<String>,
-}
-
-impl Graph {
-    pub fn arrows(&self) -> impl Iterator<Item = &Edge> {
-        let builds: HashSet<_> = self.edges.iter().filter(|edge| edge.kind == Kind::Build)
-            .map(|edge| (&edge.from, &edge.to)).collect();
-        let mut seen = HashSet::new();
-        self.edges.iter().filter(move |edge| {
-            !self.suppressed_targets.contains(&edge.to)
-                && (edge.kind != Kind::Output || !builds.contains(&(&edge.from, &edge.to)))
-                && seen.insert((&edge.from, &edge.to, edge.kind))
-        })
-    }
-}
-
 pub struct Node {
     pub id: String,
     pub name: String,
-    pub file: String,
+    pub file: usize,
     pub api: bool,
     pub fields: Vec<Field>,
     pub methods: Vec<Method>,
@@ -49,6 +28,12 @@ pub struct TypeLink {
     pub target: String,
 }
 
+pub struct Code {
+    pub text: String,
+    pub links: Vec<TypeLink>,
+    pub kinds: Vec<Kind>,
+}
+
 pub struct Method {
     pub id: String,
     pub name: String,
@@ -57,7 +42,7 @@ pub struct Method {
     pub output_links: Vec<TypeLink>,
     pub description: String,
     pub api: bool,
-    pub calls: Vec<String>,
+    pub body: Option<Code>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -68,4 +53,26 @@ pub struct Edge {
     pub to: String,
     pub kind: Kind,
     pub call_index: Option<usize>,
+}
+
+#[derive(Default)]
+pub struct Graph {
+    pub files: Vec<(String, Vec<usize>)>,
+    pub roots: Vec<usize>,
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+    pub suppressed_targets: HashSet<String>,
+}
+
+impl Graph {
+    pub fn arrows(&self) -> impl Iterator<Item = &Edge> {
+        let builds: HashSet<_> = self.edges.iter().filter(|edge| edge.kind == Kind::Build)
+            .map(|edge| (&edge.from, &edge.to)).collect();
+        let mut seen = HashSet::new();
+        self.edges.iter().filter(move |edge| {
+            !self.suppressed_targets.contains(&edge.to)
+                && (edge.kind != Kind::Output || !builds.contains(&(&edge.from, &edge.to)))
+                && seen.insert((&edge.from, &edge.to, edge.kind))
+        })
+    }
 }

@@ -73,10 +73,12 @@ impl Analyzer {
         for module in modules {
             if open.insert(&module.path) {
                 let document = json!({
-                    "uri":Self::uri(&module.path)?, "languageId":"rust", "version":1, "text":&*module.source
+                    "uri": Self::uri(&module.path)?, "languageId": "rust",
+                    "version": 1, "text": &*module.source
                 });
                 server.send(json!({
-                    "jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":document}
+                    "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                    "params": {"textDocument": document}
                 }))?;
             }
         }

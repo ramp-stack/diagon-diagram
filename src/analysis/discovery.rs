@@ -1,10 +1,11 @@
 use proc_macro2::Span;
-use std::collections::HashMap;
+use syn::punctuated::Punctuated;
+use syn::{Attribute, Expr, Item, Lit, Meta, Token, Visibility};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use syn::{Attribute, Expr, Item, Lit, Meta, Visibility};
 
 use crate::graph::Target;
 
@@ -24,17 +25,21 @@ pub struct Module {
 impl Module {
     pub fn collect(root: &Path, targets: &[Target]) -> io::Result<Vec<Self>> {
         let mut modules = Vec::new();
-        let mut sources = HashMap::new();
-        for target in targets {
+        let mut seen = HashSet::new();
+        let ordered = targets.iter().filter(|t| t.library)
+            .chain(targets.iter().filter(|t| !t.library));
+        for target in ordered {
             let path = target.path.canonicalize()?;
-            let (source, items) = Self::load(&path, &mut sources)?;
-            let relative = path.strip_prefix(root).unwrap_or_else(|_| Path::new(path.file_name().unwrap()));
+            if !seen.insert(path.clone()) { continue }
+            let (source, items) = Self::load(&path)?;
+            let fallback = Path::new(path.file_name().unwrap());
+            let relative = path.strip_prefix(root).unwrap_or(fallback);
             let id = format!("{}:{}", target.name, relative.display());
             let module = Self {
                 name: target.name.clone(), id, parent: None, public: target.library,
                 declaration: None, path: path.clone(), source, items,
             };
-            module.discover(path.parent().unwrap(), &mut modules, &mut sources)?;
+            module.discover(path.parent().unwrap(), &mut modules, &mut seen)?;
         }
         Ok(modules)
     }
@@ -52,19 +57,22 @@ impl Module {
 
     pub fn public(vis: &Visibility) -> bool { matches!(vis, Visibility::Public(_)) }
 
-    fn load(path: &Path, sources: &mut HashMap<PathBuf, Rc<str>>) -> io::Result<(Rc<str>, Vec<Item>)> {
-        let source = if let Some(source) = sources.get(path) { source.clone() } else {
-            let source: Rc<str> = fs::read_to_string(path)?.into();
-            sources.insert(path.to_owned(), source.clone());
-            source
-        };
+    pub fn test_only(attrs: &[Attribute]) -> bool {
+        attrs.iter().any(|attr| {
+            attr.path().is_ident("cfg")
+                && attr.parse_args::<Meta>().is_ok_and(|meta| Self::cfg_test(&meta))
+        })
+    }
+
+    fn load(path: &Path) -> io::Result<(Rc<str>, Vec<Item>)> {
+        let source: Rc<str> = fs::read_to_string(path)?.into();
         let file = syn::parse_file(&source).map_err(|error| {
             io::Error::new(io::ErrorKind::InvalidData, format!("{}: {error}", path.display()))
         })?;
         Ok((source, file.items))
     }
 
-    fn discover(self, directory: &Path, modules: &mut Vec<Self>, sources: &mut HashMap<PathBuf, Rc<str>>) -> io::Result<()> {
+    fn discover(self, directory: &Path, modules: &mut Vec<Self>, seen: &mut HashSet<PathBuf>) -> io::Result<()> {
         for item in &self.items {
             let Item::Mod(child) = item else { continue };
             if Self::test_only(&child.attrs) { continue }
@@ -87,9 +95,12 @@ impl Module {
                         if flat.exists() { flat } else { directory.join(&name).join("mod.rs") }
                     }
                 };
-                if !path.exists() && child.attrs.iter().any(|a| a.path().is_ident("cfg")) { continue }
+                if !path.exists() && child.attrs.iter().any(|a| a.path().is_ident("cfg")) {
+                    continue
+                }
                 let path = path.canonicalize()?;
-                let (source, items) = Self::load(&path, sources)?;
+                if !seen.insert(path.clone()) { continue }
+                let (source, items) = Self::load(&path)?;
                 let folder = if path.file_name().unwrap() == "mod.rs" {
                     path.parent().unwrap().to_path_buf()
                 } else {
@@ -99,17 +110,23 @@ impl Module {
             };
             let module = Self {
                 name: format!("{}::{name}", self.name), id, parent: Some(self.id.clone()),
-                public: Self::public(&child.vis), declaration: Some(self.location(child.ident.span())),
-                path, source, items,
+                public: Self::public(&child.vis),
+                declaration: Some(self.location(child.ident.span())), path, source, items,
             };
-            module.discover(&folder, modules, sources)?;
+            module.discover(&folder, modules, seen)?;
         }
         modules.push(self);
         Ok(())
     }
 
-    fn test_only(attrs: &[Attribute]) -> bool {
-        attrs.iter().any(|attr| attr.path().is_ident("cfg")
-            && attr.parse_args::<syn::Ident>().is_ok_and(|id| id == "test"))
+    fn cfg_test(meta: &Meta) -> bool {
+        match meta {
+            Meta::Path(path) => path.is_ident("test"),
+            Meta::List(list) if list.path.is_ident("all") => {
+                list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                    .is_ok_and(|items| items.iter().any(Self::cfg_test))
+            }
+            _ => false,
+        }
     }
 }

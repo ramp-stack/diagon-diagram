@@ -32,7 +32,9 @@ impl<'a> Outputs<'a> {
                         self.bindings.push((&binding.ident, &initial.expr));
                     }
                 }
-                Stmt::Expr(expr, None) if returned && index + 1 == block.stmts.len() => self.value(expr),
+                Stmt::Expr(expr, None) if returned && index + 1 == block.stmts.len() => {
+                    self.value(expr);
+                }
                 Stmt::Expr(expr, _) => self.visit_expr(expr),
                 _ => {}
             }
@@ -91,7 +93,9 @@ impl<'a> Outputs<'a> {
                     arguments.truncate(1);
                 }
                 for argument in arguments {
-                    let mut nested = Outputs { bindings: self.bindings.clone(), returned: BTreeSet::new() };
+                    let mut nested = Outputs {
+                        bindings: self.bindings.clone(), returned: BTreeSet::new(),
+                    };
                     nested.value(&argument);
                     self.returned.extend(nested.returned);
                 }
@@ -113,8 +117,7 @@ impl<'a> Visit<'a> for Outputs<'a> {
 
     fn visit_expr_assign(&mut self, expr: &'a syn::ExprAssign) {
         if let Expr::Path(path) = expr.left.as_ref()
-            && let Some(ident) = path.path.get_ident()
-        {
+            && let Some(ident) = path.path.get_ident() {
             self.bindings.push((ident, &expr.right));
         }
         visit::visit_expr_assign(self, expr);

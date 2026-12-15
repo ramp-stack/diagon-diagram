@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt::Write;
 
 use crate::graph::{Edge, Graph, Kind};
@@ -6,58 +6,86 @@ use super::{Card, Text};
 
 mod routing;
 use routing::Routing;
+mod sugiyama;
+use sugiyama::Sugiyama;
 
 type Port = (usize, i32);
 
 pub struct Layout<'a> {
     pub cards: Vec<Card<'a>>,
     pub labels: HashMap<&'a str, String>,
-    pub files: Vec<(&'a str, Vec<usize>, [i32; 4])>,
+    pub files: Vec<(i32, Vec<usize>, [i32; 4])>,
+    pub children: Vec<Vec<usize>>,
+    pub file_spans: Vec<(usize, usize)>,
+    pub insets: Vec<i32>,
+    pub columns: Vec<i32>,
+    pub headings: Vec<i32>,
+    pub origin: i32,
+    pub card_width: i32,
     pub width: i32,
     pub height: i32,
-    columns: Vec<i32>,
     ports: HashMap<&'a str, Port>,
-    headings: HashMap<&'a str, i32>,
-    card_width: i32,
+    routes: HashMap<(&'a str, &'a str, Kind), String>,
 }
 
 impl<'a> Layout<'a> {
     pub fn new(graph: &'a Graph) -> Self {
         let card_width = 500;
         let mut labels = HashMap::new();
-        let mut files: BTreeMap<_, Vec<usize>> =
-            graph.files.iter().map(|file| (file.as_str(), Vec::new())).collect();
+        let mut files = vec![(0, Vec::new(), [0; 4]); graph.files.len()];
         for (i, node) in graph.nodes.iter().enumerate() {
-            files.entry(&node.file).or_default().push(i);
+            files[node.file].1.push(i);
             labels.insert(node.id.as_str(), node.name.clone());
             for method in &node.methods {
                 labels.insert(method.id.as_str(), format!("{}::{}", node.name, method.name));
             }
         }
-        let cards: Vec<_> = graph.nodes.iter()
-            .map(|node| Card::new(node, card_width, &labels)).collect();
-        let ports: HashMap<_, _> = cards.iter().enumerate()
-            .flat_map(|(i, card)| card.ports.iter().map(move |&(name, y)| (name, (i, y)))).collect();
-        let headings = files.keys().map(|&file| {
-            (file, 24 + 18 * Text::lines(file, 54, &[], 0, "").len() as i32)
+        let cards: Vec<_> = graph.nodes.iter().map(|node| Card::new(node, card_width)).collect();
+        let ports: HashMap<_, _> = cards.iter().enumerate().flat_map(|(i, card)| {
+            card.ports.iter().map(move |&(name, y)| (name, (i, y)))
         }).collect();
-        let files = files.into_iter().map(|(file, mut members)| {
-            members.sort_by_key(|&i| (cards[i].complexity, &graph.nodes[i].id));
-            (file, members, [0; 4])
+        let headings: Vec<i32> = graph.files.iter().map(|(path, _)| {
+            24 + 18 * Text::lines(path, 54, &[], 0, "").len() as i32
         }).collect();
+        let mut children: Vec<_> = graph.files.iter().map(|(_, group)| group.clone()).collect();
+        children.push(graph.roots.clone());
+        let mut insets = vec![16; files.len()];
+        for file in (0..files.len()).rev() {
+            for &child in &children[file] {
+                insets[file] = insets[file].max(insets[child] + 14);
+            }
+        }
+        let max_inset = insets.iter().copied().max().unwrap_or(16);
+        let origin = 128.max(max_inset + 72);
         let mut layout = Self {
-            cards, labels, files, columns: Vec::new(), width: 0, height: 0,
-            ports, headings, card_width,
+            cards, labels, files, children, file_spans: vec![(0, 1); graph.files.len()],
+            insets, columns: Vec::new(), headings, origin, card_width, width: 0, height: 0,
+            ports, routes: HashMap::new(),
         };
-        let wires: Vec<_> = graph.arrows().map(|edge| layout.endpoints(edge)).collect();
+        let arrows: Vec<_> = graph.arrows().collect();
+        let wires: Vec<_> = arrows.iter().map(|edge| {
+            let (from, to) = layout.endpoints(edge);
+            (edge.kind, from, to)
+        }).collect();
         layout.arrange(&wires);
+        for (edge, points) in arrows.into_iter().zip(Routing::route_all(&layout, &wires)) {
+            layout.routes.insert(
+                (edge.from.as_str(), edge.to.as_str(), edge.kind), Self::format_path(&points),
+            );
+        }
         layout
     }
 
-    pub fn route(&self, index: usize, edge: &Edge) -> String {
-        let (source, target) = self.endpoints(edge);
-        let points = Routing::bends(self, index, source, target);
-        let (x, y) = points[0];
+    pub fn endpoints(&self, edge: &Edge) -> (Port, Port) {
+        (self.ports[edge.from.as_str()], self.ports[edge.to.as_str()])
+    }
+
+    pub fn route(&self, edge: &Edge) -> String {
+        self.routes[&(edge.from.as_str(), edge.to.as_str(), edge.kind)].clone()
+    }
+
+    fn format_path(points: &[(i32, i32)]) -> String {
+        let Some(&(x, y)) = points.first() else { return String::new() };
         let mut path = format!("M{x} {y}");
         for ((_, previous_y), (x, y)) in points.iter().zip(&points[1..]) {
             if previous_y == y { write!(path, " H{x}").unwrap() }
@@ -66,183 +94,196 @@ impl<'a> Layout<'a> {
         path
     }
 
-    fn endpoints(&self, edge: &Edge) -> (Port, Port) {
-        let from = edge.from.as_str();
-        let (owner, mut y) = self.ports[from];
-        if edge.kind == Kind::Call {
-            let occurrence = edge.call_index.expect("a call has a source occurrence");
-            y = self.cards[owner].call_ports[&(from, occurrence)];
+    fn arrange(&mut self, wires: &[(Kind, Port, Port)]) {
+        if self.cards.is_empty() {
+            self.pack(1);
+            return;
         }
-        ((owner, y), self.ports[edge.to.as_str()])
-    }
-
-    fn arrange(&mut self, wires: &[(Port, Port)]) {
-        let api_height: i32 = self.cards.iter().filter(|card| card.api).map(|c| c.height + 22).sum();
-        let content: i32 = self.cards.iter().map(|card| card.height + 22).sum::<i32>()
-            + self.headings.values().sum::<i32>();
+        let api: Vec<bool> = self.cards.iter().map(|c| c.api).collect();
+        let complexity: Vec<usize> = self.cards.iter().map(|c| c.complexity).collect();
+        let base_members: Vec<Vec<usize>> = self.files.iter().map(|f| f.1.clone()).collect();
+        let base_children = self.children.clone();
+        let card_edges = Self::card_edges(self.cards.len(), wires);
+        let content: i32 = self.cards.iter().map(|c| c.height + 38).sum::<i32>()
+            + self.headings.iter().sum::<i32>();
         let square = (f64::from(content) / 600.).sqrt().ceil() as usize;
-        let api_stack = api_height > (square * 750) as i32;
-        let reserved = usize::from(api_height > 0);
-        let has_private = self.cards.iter().any(|card| !card.api);
+        let reserved = usize::from(api.iter().any(|&a| a));
+        let has_private = api.iter().any(|&a| !a);
         let minimum = (reserved + usize::from(has_private)).max(1);
-        let limit = (square + 2).min(self.cards.len() + reserved + 1).max(minimum);
-        let mut widths = vec![minimum, square.max(minimum).min(limit), limit];
-        let step = (limit - minimum).div_ceil(9).max(1);
-        widths.extend((minimum..limit).step_by(step));
-        widths.sort_unstable();
-        widths.dedup();
-
-        let first = self.improve(wires, &widths, reserved, api_stack);
-        let first_cost = self.cost(wires, api_stack, true);
-        let first_files = self.files.clone();
-        self.files.reverse();
-        for (_, members, _) in &mut self.files { members.reverse(); }
-        self.improve(wires, &widths, reserved, api_stack);
-        if first_cost <= self.cost(wires, api_stack, true) {
-            self.files = first_files;
-            self.pack(first.0, first.1, reserved);
-        }
-    }
-
-    fn improve(&mut self, wires: &[(Port, Port)], widths: &[usize], reserved: usize, api_stack: bool) -> (usize, f64) {
-        let mut score = f64::INFINITY;
-        let mut settings = (widths[0], 1.);
-        for _ in 0..2 {
-            for &width in widths {
-                for spread in [0.75, 1., 1.5] {
-                    self.pack(width, spread, reserved);
-                    let cost = self.cost(wires, api_stack, false);
-                    if cost < score { score = cost; settings = (width, spread); }
-                }
-            }
-            let (width, spread) = settings;
-            let budget = (2_000_000 / (self.cards.len() + self.files.len() + wires.len() + 1))
-                .clamp(24, 3000);
-            let mut remaining = budget;
-            for _ in 0..4 {
-                let previous = score;
-                let largest = self.files.iter().map(|file| file.1.len())
-                    .max().unwrap_or(0).max(self.files.len());
-                'swaps: for gap in 1..largest {
-                    for file in std::iter::once(None).chain((0..self.files.len()).map(Some)) {
-                        let count = file.map_or(self.files.len(), |i| self.files[i].1.len());
-                        for left in 0..count.saturating_sub(gap) {
-                            self.swap(file, left, left + gap);
-                            self.pack(width, spread, reserved);
-                            let cost = self.cost(wires, api_stack, false);
-                            if cost < score {
-                                score = cost;
-                            } else {
-                                self.swap(file, left, left + gap);
-                            }
-                            remaining -= 1;
-                            if remaining == 0 { break 'swaps }
-                        }
-                    }
-                }
-                if score == previous || remaining == 0 { break }
+        let max_cap = (square + 5).max(minimum + 2).min(self.cards.len() + reserved + 1);
+        let min_cap = minimum.max(square).min(max_cap);
+        let mut best_score = f64::INFINITY;
+        let mut best_state = None;
+        for cap in min_cap..=max_cap {
+            let (cols, spans, members, children, num_cols) = Sugiyama::solve(
+                &api, &complexity, &base_members, &base_children, &card_edges, cap,
+            );
+            for (i, &c) in cols.iter().enumerate() { self.cards[i].col = c; }
+            self.file_spans = spans;
+            for (i, list) in members.into_iter().enumerate() { self.files[i].1 = list; }
+            self.children = children;
+            self.refine(wires, num_cols);
+            let score = self.cost(wires, true);
+            if score < best_score {
+                best_score = score;
+                let files = self.files.iter().map(|f| f.1.clone()).collect::<Vec<_>>();
+                best_state = Some((
+                    cols, self.file_spans.clone(), files, self.children.clone(), num_cols,
+                ));
             }
         }
-        self.pack(settings.0, settings.1, reserved);
-        settings
-    }
-
-    fn swap(&mut self, file: Option<usize>, left: usize, right: usize) {
-        match file {
-            Some(i) => self.files[i].1.swap(left, right),
-            None => self.files.swap(left, right),
+        if let Some((cols, spans, files, children, num_cols)) = best_state {
+            for (i, &c) in cols.iter().enumerate() { self.cards[i].col = c; }
+            self.file_spans = spans;
+            for (i, list) in files.into_iter().enumerate() { self.files[i].1 = list; }
+            self.children = children;
+            self.pack(num_cols);
         }
     }
 
-    fn pack(&mut self, width: usize, spread: f64, reserved: usize) {
-        self.columns = (0..width).map(|col| 108 + 600 * col as i32).collect();
-        let mut skyline = vec![132; width];
-        self.width = 750;
-        for (file, members, bounds) in &mut self.files {
-            let mut public_height = 0;
-            let mut private_height = 0;
-            let mut private_count = 0;
-            for &i in members.iter() {
-                let card = &self.cards[i];
-                if card.api {
-                    public_height += card.height + 22;
+    fn card_edges(count: usize, wires: &[(Kind, Port, Port)]) -> Vec<(usize, usize, i32)> {
+        let mut out_types = vec![0_usize; count];
+        let mut in_types = vec![0_usize; count];
+        let mut pairs: HashMap<(usize, usize), bool> = HashMap::new();
+        for &(kind, (src, _), (dst, _)) in wires {
+            if src == dst { continue }
+            let entry = pairs.entry((src, dst)).or_insert(false);
+            if kind != Kind::Call { *entry = true; }
+        }
+        for &(src, dst) in pairs.keys() {
+            out_types[src] += 1;
+            in_types[dst] += 1;
+        }
+        wires.iter().filter(|&&(_, (src, _), (dst, _))| src != dst)
+            .map(|&(kind, (src, _), (dst, _))| {
+                let weight = if kind != Kind::Call {
+                    6
+                } else if out_types[dst] == 0 && in_types[dst] >= 3 {
+                    1
                 } else {
-                    private_height += card.height + 22;
-                    private_count += 1;
-                }
-            }
-            let has_api = usize::from(public_height > 0);
-            let first = if has_api > 0 { 0 } else { reserved.min(width - 1) };
-            let ideal_height = (f64::from(private_height) * 600.).sqrt() / spread;
-            let height = ideal_height.max(public_height.into()).max(1.);
-            let columns = (f64::from(private_height) / height).ceil() as usize;
-            let private_cols = columns.min(private_count).min(width - first - has_api);
-            let lanes = (has_api + private_cols).max(1);
-            let start = if has_api > 0 { 0 } else {
-                (first..=width - lanes).min_by_key(|&col| {
-                    skyline[col..col + lanes].iter().copied().max().unwrap()
-                }).unwrap()
-            };
-            let top = *skyline[start..start + lanes].iter().max().unwrap();
-            let heading = self.headings[file];
-            let mut heights = vec![0; lanes];
-            let mut lane = has_api;
-            let mut used = 0;
-            let mut remaining = private_count;
-            for &i in members.iter() {
-                let card = &mut self.cards[i];
-                let local = if card.api { 0 } else {
-                    if lane + 1 < lanes && heights[lane] > 0 {
-                        let quota = i64::from(private_height) * (lane - has_api + 1) as i64;
-                        let midpoint = i64::from(used + card.height / 2) * private_cols as i64;
-                        if midpoint >= quota || remaining == lanes - lane - 1 { lane += 1; }
-                    }
-                    used += card.height + 22;
-                    remaining -= 1;
-                    lane
+                    2
                 };
-                card.col = start + local;
-                card.x = self.columns[card.col];
-                card.y = top + heading + heights[local];
-                heights[local] += card.height + 22;
-            }
-            let height = heading + (heights.into_iter().max().unwrap() - 22).max(0) + 16;
-            let left = self.columns[start] - 16;
-            let right = self.columns[start + lanes - 1] + self.card_width + 16;
-            *bounds = [left, top, right - left, height];
-            skyline[start..start + lanes].fill(top + height + 32);
-            self.width = self.width.max(right + 92);
-        }
-        self.height = skyline.into_iter().max().unwrap() + 24;
+                (src, dst, weight)
+            }).collect()
     }
 
-    fn cost(&self, wires: &[(Port, Port)], api_stack: bool, routed: bool) -> f64 {
-        let (width, height) = (f64::from(self.width), f64::from(self.height));
-        let shape = if api_stack { height * 0.4 + width * 0.15 } else { (width - height).abs() * 1.5 };
-        let mut length = 0_i64;
-        for (index, &((from, sy), (to, ty))) in wires.iter().enumerate() {
-            if routed {
-                let points = Routing::bends(self, index, (from, sy), (to, ty));
-                for ((x1, y1), (x2, y2)) in points.iter().zip(&points[1..]) {
-                    length += i64::from((x1 - x2).abs() + (y1 - y2).abs());
+    fn refine(&mut self, wires: &[(Kind, Port, Port)], num_cols: usize) {
+        self.pack(num_cols);
+        let mut score = self.cost(wires, false);
+        let group_count = self.children.len() + self.files.len();
+        let largest = self.files.iter().map(|f| f.1.len())
+            .chain(self.children.iter().map(Vec::len)).max().unwrap_or(0);
+        let budget = (1_200_000 / (self.cards.len() + self.files.len() + wires.len() + 1))
+            .clamp(24, 1500);
+        let mut remaining = budget;
+        for _ in 0..3 {
+            let previous = score;
+            'swaps: for gap in 1..largest {
+                for group in 0..group_count {
+                    let count = self.group(group).len();
+                    for left in 0..count.saturating_sub(gap) {
+                        if !self.can_swap(group, left, left + gap) { continue }
+                        self.group(group).swap(left, left + gap);
+                        self.pack(num_cols);
+                        let next = self.cost(wires, false);
+                        if next < score {
+                            score = next;
+                        } else {
+                            self.group(group).swap(left, left + gap);
+                        }
+                        remaining -= 1;
+                        if remaining == 0 { break 'swaps }
+                    }
                 }
-                continue
             }
-            let (src, dst) = (&self.cards[from], &self.cards[to]);
-            let horizontal = (src.x + self.card_width - dst.x).abs();
-            let mut vertical = (src.y + sy - dst.y - ty).abs();
-            if from == to { vertical += 2 * sy.min(ty).min(src.height - sy.max(ty)) + 16; }
-            let detour = if src.col >= dst.col { 40 } else { 0 };
-            length += i64::from(horizontal + vertical + detour);
+            if score == previous || remaining == 0 { break }
         }
-        let mut complexity = 0.;
-        let mut weight = 0.;
-        for card in self.cards.iter().filter(|card| !card.api) {
-            let value = (1. + card.complexity as f64).ln();
-            complexity += value * f64::from(self.width - card.x - self.card_width);
-            weight += value;
+        self.pack(num_cols);
+    }
+
+    fn can_swap(&self, group: usize, a: usize, b: usize) -> bool {
+        if group < self.children.len() { return true }
+        let members = &self.files[group - self.children.len()].1;
+        self.cards[members[a]].col == self.cards[members[b]].col
+    }
+
+    fn group(&mut self, index: usize) -> &mut [usize] {
+        if index < self.children.len() { &mut self.children[index] }
+        else { &mut self.files[index - self.children.len()].1 }
+    }
+
+    fn pack(&mut self, num_cols: usize) {
+        let inset = self.insets.iter().copied().max().unwrap_or(16);
+        let pitch = 660.max(self.card_width + 2 * inset + 112);
+        self.columns = (0..num_cols).map(|col| self.origin + pitch * col as i32).collect();
+        let mut skyline = vec![96; num_cols];
+        self.width = 750;
+        for i in 0..self.children[self.files.len()].len() {
+            let root = self.children[self.files.len()][i];
+            self.place(root, &mut skyline);
         }
-        shape + (width * height).sqrt() * 0.16 + length as f64 / wires.len().max(1) as f64
-            + 0.12 * complexity / weight.max(1.)
+        self.height = skyline.into_iter().max().unwrap_or(96) + 72;
+    }
+
+    fn place(&mut self, file: usize, skyline: &mut [i32]) {
+        let (start, end) = self.file_spans[file];
+        let top = skyline[start..end].iter().copied().max().unwrap() + 48;
+        let content = top + self.headings[file];
+        skyline[start..end].fill(content - 38);
+        for &i in &self.files[file].1 {
+            let card = &mut self.cards[i];
+            card.x = self.columns[card.col];
+            card.y = skyline[card.col] + 38;
+            skyline[card.col] = card.y + card.height;
+        }
+        for i in 0..self.children[file].len() {
+            let child = self.children[file][i];
+            self.place(child, skyline);
+        }
+        let bottom = content.max(*skyline[start..end].iter().max().unwrap()) + 18;
+        skyline[start..end].fill(bottom);
+        let label_x = self.columns[start];
+        let left = label_x - self.insets[file];
+        let right = self.columns[end - 1] + self.card_width + self.insets[file];
+        self.files[file].0 = label_x;
+        self.files[file].2 = [left, top, right - left, bottom - top];
+        self.width = self.width.max(right + 112);
+    }
+
+    fn cost(&self, wires: &[(Kind, Port, Port)], routed: bool) -> f64 {
+        let mut length = 0_i64;
+        let mut hsegs = Vec::new();
+        let mut vsegs = Vec::new();
+        if routed {
+            let paths = Routing::route_all(self, wires);
+            for (idx, (&(kind, from, _), points)) in wires.iter().zip(&paths).enumerate() {
+                let weight = if kind == Kind::Call { 2 } else { 3 };
+                for (&(x1, y1), &(x2, y2)) in points.iter().zip(&points[1..]) {
+                    length += weight * i64::from((x1 - x2).abs() + (y1 - y2).abs());
+                    if y1 == y2 && x1 != x2 { hsegs.push((y1, x1.min(x2), x1.max(x2), idx, from)); }
+                    else if x1 == x2 && y1 != y2 {
+                        vsegs.push((x1, y1.min(y2), y1.max(y2), idx, from));
+                    }
+                }
+            }
+        } else {
+            for &(kind, from, to) in wires {
+                let weight = if kind == Kind::Call { 2 } else { 3 };
+                let (src, dst) = (&self.cards[from.0], &self.cards[to.0]);
+                let horizontal = (src.x + self.card_width - dst.x).abs();
+                let vertical = (src.y + from.1 - dst.y - to.1).abs();
+                let detour = if src.col >= dst.col { 320 } else { 0 };
+                length += weight * i64::from(horizontal + vertical + detour);
+            }
+        }
+        let mut crossings = 0_usize;
+        for &(hy, hx1, hx2, hi, _) in &hsegs {
+            for &(vx, vy1, vy2, vi, _) in &vsegs {
+                if hi != vi && hx1 < vx && vx < hx2 && vy1 < hy && hy < vy2 { crossings += 1; }
+            }
+        }
+        let (width, height) = (f64::from(self.width), f64::from(self.height));
+        length as f64 + crossings as f64 * 120.0 + (width - height).abs() * 1.5
+            + (width * height).sqrt() * 0.2
     }
 }

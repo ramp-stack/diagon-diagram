@@ -1,8 +1,11 @@
 use syn::parse::{ParseStream, Parser};
 use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, Ident, Item, Macro, Path, Token};
 use std::collections::BTreeSet;
+
+use crate::graph::{Code, Kind, TypeLink};
 
 mod outputs;
 use outputs::Outputs;
@@ -30,11 +33,53 @@ impl Body {
         Self { sites: visitor.sites }
     }
 
+    pub fn code(source: &str, block: &Block, spans: &[(usize, usize, String, Kind)]) -> Code {
+        let range = block.span().byte_range();
+        let raw = &source[range.clone()];
+        let indent = raw.split_inclusive('\n').skip(1)
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| line.bytes().take_while(|&b| b == b' ' || b == b'\t').count())
+            .min().unwrap_or(0);
+        let mut text = String::with_capacity(raw.len());
+        let mut line_map = Vec::new();
+        let mut raw_offset = 0;
+        for (idx, line) in raw.split_inclusive('\n').enumerate() {
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            let skip = if idx == 0 {
+                0
+            } else if trimmed.trim().is_empty() {
+                trimmed.len()
+            } else {
+                trimmed.bytes().take_while(|&b| b == b' ' || b == b'\t').count().min(indent)
+            };
+            let out_start = text.len();
+            text.push_str(&trimmed[skip..]);
+            if line.ends_with('\n') { text.push('\n'); }
+            line_map.push((raw_offset + skip, raw_offset + trimmed.len(), out_start));
+            raw_offset += line.len();
+        }
+        let mut links = Vec::new();
+        let mut kinds = Vec::new();
+        for (abs_start, abs_end, target, kind) in spans {
+            if *abs_start < range.start || *abs_end > range.end { continue }
+            let (rel_start, rel_end) = (abs_start - range.start, abs_end - range.start);
+            if let Some(&(raw_start, _, out_start)) = line_map.iter()
+                .find(|&&(s, e, _)| rel_start >= s && rel_end <= e) {
+                let start = out_start + (rel_start - raw_start);
+                let end = start + (rel_end - rel_start);
+                links.push(TypeLink { start, end, target: target.clone() });
+                kinds.push(*kind);
+            }
+        }
+        Code { text, links, kinds }
+    }
+
     fn macro_arguments(mac: &Macro) -> Vec<Expr> {
         let name = &mac.path.segments.last().unwrap().ident;
         if !matches!(name.to_string().as_str(), "vec" | "format" | "format_args" | "println"
             | "print" | "eprint" | "eprintln" | "write" | "writeln" | "assert" | "assert_eq"
-            | "assert_ne" | "debug_assert" | "debug_assert_eq" | "debug_assert_ne" | "dbg" | "panic") {
+            | "assert_ne" | "debug_assert" | "debug_assert_eq" | "debug_assert_ne" | "dbg"
+            | "panic") {
             return Vec::new();
         }
         let parser = |input: ParseStream| {

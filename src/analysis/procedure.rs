@@ -1,7 +1,7 @@
-use std::collections::{HashMap, HashSet};
-use std::io;
 use syn::spanned::Spanned;
 use syn::{Attribute, Block, ImplItem, Item, Signature, TraitItem, Type};
+use std::collections::{HashMap, HashSet};
+use std::io;
 
 use super::discovery::Module;
 use super::index::Index;
@@ -32,15 +32,21 @@ impl<'a> Procedure<'a> {
                 let mut associated = HashMap::new();
                 let owner = match item {
                     Item::Fn(f) => {
+                        if Self::test(&f.attrs) { continue }
                         methods.push((&f.sig, &f.attrs, Some(&*f.block), Module::public(&f.vis)));
                         index.functions[&i].clone()
                     }
                     Item::Trait(t) => {
+                        if Module::test_only(&t.attrs) { continue }
                         for item in &t.items {
                             match item {
-                                TraitItem::Fn(f) => methods.push((&f.sig, &f.attrs, f.default.as_ref(), true)),
+                                TraitItem::Fn(f) => {
+                                    methods.push((&f.sig, &f.attrs, f.default.as_ref(), true));
+                                }
                                 TraitItem::Type(a) => {
-                                    if let Some((_, ty)) = &a.default { associated.insert(a.ident.to_string(), ty); }
+                                    if let Some((_, ty)) = &a.default {
+                                        associated.insert(a.ident.to_string(), ty);
+                                    }
                                 }
                                 _ => (),
                             }
@@ -48,6 +54,7 @@ impl<'a> Procedure<'a> {
                         index.locations[&module.location(t.ident.span())].clone()
                     }
                     Item::Impl(t) => {
+                        if Module::test_only(&t.attrs) { continue }
                         index.generics(module, &t.generics);
                         let Type::Path(path) = &*t.self_ty else { continue };
                         let Some(last) = path.path.segments.last() else { continue };
@@ -56,16 +63,19 @@ impl<'a> Procedure<'a> {
                         if let Some((_, path, _)) = &t.trait_ {
                             let last = &path.segments.last().unwrap().ident;
                             trait_name = Some(module.text(path.span()));
-                            trait_id = resolver.definition(module, last)?.and_then(|at| index.locations.get(&at).cloned());
+                            trait_id = resolver.definition(module, last)?
+                                .and_then(|at| index.locations.get(&at).cloned());
                         }
                         for item in &t.items {
                             match item {
                                 ImplItem::Fn(f) => methods.push((
-                                    &f.sig, &f.attrs, Some(&f.block), t.trait_.is_some() || Module::public(&f.vis),
+                                    &f.sig, &f.attrs, Some(&f.block),
+                                    t.trait_.is_some() || Module::public(&f.vis),
                                 )),
                                 ImplItem::Type(a) => {
                                     associated.insert(a.ident.to_string(), &a.ty);
-                                    let def = index.definitions.iter_mut().find(|d| d.id == owner).unwrap();
+                                    let def = index.definitions.iter_mut()
+                                        .find(|d| d.id == owner).unwrap();
                                     let prefix = format!("type {} = ", a.ident);
                                     let source = &index.display_sources[&module.path];
                                     let field = Text::typed(source, &prefix, &a.ty, false);
@@ -84,7 +94,9 @@ impl<'a> Procedure<'a> {
                     let name = &sig.ident;
                     let prefix = trait_name.as_deref().unwrap_or("");
                     let mut id = format!("{owner}#{prefix}::{name}");
-                    if !ids.insert(id.clone()) { id += &format!("@{}", sig.ident.span().byte_range().start) }
+                    if !ids.insert(id.clone()) {
+                        id += &format!("@{}", sig.ident.span().byte_range().start);
+                    }
                     index.locations.insert(module.location(name.span()), id.clone());
                     all.push(Self {
                         module: i, owner: owner.clone(), id, public, trait_id: trait_id.clone(),
@@ -110,7 +122,9 @@ impl<'a> Procedure<'a> {
         }
     }
 
-    fn test(attrs: &[Attribute]) -> bool { attrs.iter().any(|a| a.path().is_ident("test")) }
+    fn test(attrs: &[Attribute]) -> bool {
+        Module::test_only(attrs) || attrs.iter().any(|a| a.path().is_ident("test"))
+    }
 
     fn description(module: &Module, attrs: &[Attribute]) -> String {
         let doc = attrs.iter().filter_map(|attr| {
@@ -129,8 +143,10 @@ impl<'a> Procedure<'a> {
             }
         }).collect::<Vec<_>>().join("\n");
         let prose = doc.lines().map(str::trim).skip_while(|line| line.is_empty())
-            .take_while(|line| !line.is_empty() && !line.starts_with("```") && !line.starts_with("~~~")
-                && !line.trim_start_matches('#').starts_with(' '))
+            .take_while(|line| {
+                !line.is_empty() && !line.starts_with("```") && !line.starts_with("~~~")
+                    && !line.trim_start_matches('#').starts_with(' ')
+            })
             .collect::<Vec<_>>().join(" ");
         Self::opening_sentences(&prose).to_owned()
     }

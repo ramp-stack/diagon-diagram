@@ -1,11 +1,11 @@
-use std::collections::{HashMap, HashSet};
-use std::io;
-use std::path::PathBuf;
 use syn::spanned::Spanned;
 use syn::{
     Fields, GenericArgument, GenericParam, Generics, Ident, Item, PathArguments, TraitItem, Type,
     TypeParamBound,
 };
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::PathBuf;
 
 use crate::graph::Graph;
 use super::discovery::{Location, Module};
@@ -51,7 +51,9 @@ impl Index {
             }
             for item in &module.items {
                 let (ident, generics, vis, attrs, fields) = match item {
-                    Item::Struct(t) => (&t.ident, &t.generics, &t.vis, &t.attrs, Self::fields(display, &t.fields)),
+                    Item::Struct(t) => {
+                        (&t.ident, &t.generics, &t.vis, &t.attrs, Self::fields(display, &t.fields))
+                    }
                     Item::Union(t) => {
                         let fields = Self::fields(display, &Fields::Named(t.fields.clone()));
                         (&t.ident, &t.generics, &t.vis, &t.attrs, fields)
@@ -70,13 +72,16 @@ impl Index {
                     Item::Trait(t) => {
                         let fields = t.items.iter().filter_map(|item| {
                             let TraitItem::Type(a) = item else { return None };
-                            let names = a.default.as_ref().map(|(_, ty)| Tokens::of(ty)).unwrap_or_default();
+                            let names = a.default.as_ref()
+                                .map(|(_, ty)| Tokens::of(ty)).unwrap_or_default();
                             Some(Text::new(display, "", a.span(), names, false))
                         }).collect();
                         (&t.ident, &t.generics, &t.vis, &t.attrs, fields)
                     }
-                    Item::Fn(_) => {
-                        if index.functions.contains_key(&i) { continue }
+                    Item::Fn(f) => {
+                        let is_test = Module::test_only(&f.attrs)
+                            || f.attrs.iter().any(|a| a.path().is_ident("test"));
+                        if is_test || index.functions.contains_key(&i) { continue }
                         let id = format!("{}#functions", module.id);
                         index.functions.insert(i, id.clone());
                         let name = module.name.rsplit("::").next().unwrap().to_owned();
@@ -88,6 +93,7 @@ impl Index {
                     }
                     _ => continue,
                 };
+                if Module::test_only(attrs) { continue }
                 let id = format!("{}::{ident}", module.id);
                 index.locations.insert(module.location(ident.span()), id.clone());
                 index.generics(module, generics);
@@ -126,15 +132,17 @@ impl Index {
         for (at, &(source, index)) in &rules {
             let item = &modules[source].items[index];
             if !matches!(item, Item::Struct(_)) { continue }
+            let Some(id) = self.locations.get(at) else { continue };
             let (_, ty, _) = Self::underlying(item).unwrap();
             let value = Self::primitive(
                 modules, &rules, resolver, (source, ty), &HashMap::new(), &mut HashSet::new(),
             )?;
-            if value { graph.suppressed_targets.insert(self.locations[at].clone()); }
+            if value { graph.suppressed_targets.insert(id.clone()); }
         }
         for node in &graph.nodes {
             if graph.suppressed_targets.contains(&node.id) {
-                graph.suppressed_targets.extend(node.methods.iter().map(|method| method.id.clone()));
+                let methods = node.methods.iter().map(|method| method.id.clone());
+                graph.suppressed_targets.extend(methods);
             }
         }
         Ok(())
@@ -148,8 +156,11 @@ impl Index {
             if let Some(clause) = &generics.where_clause {
                 for predicate in &clause.predicates {
                     let syn::WherePredicate::Type(predicate) = predicate else { continue };
-                    if let Type::Path(path) = &predicate.bounded_ty && path.path.is_ident(&t.ident) {
-                        names.extend(Self::trait_bounds(&predicate.bounds).map(|id| module.location(id.span())));
+                    if let Type::Path(path) = &predicate.bounded_ty
+                        && path.path.is_ident(&t.ident) {
+                        let bounds = Self::trait_bounds(&predicate.bounds)
+                            .map(|id| module.location(id.span()));
+                        names.extend(bounds);
                     }
                 }
             }
@@ -221,7 +232,9 @@ impl Index {
                 }
                 (None, Some(ty)) => {
                     if !stack.insert(at.clone()) { return Ok(false) }
-                    let value = Self::primitive(modules, rules, resolver, (source, ty), &applied, stack)?;
+                    let value = Self::primitive(
+                        modules, rules, resolver, (source, ty), &applied, stack,
+                    )?;
                     stack.remove(&at);
                     value
                 }
@@ -237,7 +250,7 @@ impl Index {
 
     fn fields(source: &str, fields: &Fields) -> Vec<Text> {
         fields.iter().enumerate().map(|(i, field)| {
-            let name = field.ident.as_ref().map(ToString::to_string).unwrap_or_else(|| i.to_string());
+            let name = field.ident.as_ref().map_or_else(|| i.to_string(), ToString::to_string);
             Text::typed(source, &format!("{name}: "), &field.ty, Module::public(&field.vis))
         }).collect()
     }

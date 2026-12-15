@@ -31,7 +31,8 @@ impl Cli {
                 Some("--help" | "-h") => {
                     println!("cargo diagram");
                     println!("Generate a workspace diagram from Rust library and binary targets.");
-                    println!("Requires rust-analyzer. With rustup, run: rustup component add rust-analyzer");
+                    println!("Requires rust-analyzer.");
+                    println!("With rustup, run: rustup component add rust-analyzer");
                     println!("Open target/diagram/index.html or use the standalone diagram.svg.");
                     return Ok(());
                 }
@@ -43,8 +44,10 @@ impl Cli {
             }
         }
         let metadata = Self::metadata()?;
-        let root = Path::new(metadata["workspace_root"].as_str().ok_or("missing Cargo workspace root")?);
-        let target_dir = metadata["target_directory"].as_str().ok_or("missing Cargo target directory")?;
+        let root_str = metadata["workspace_root"].as_str().ok_or("missing Cargo workspace root")?;
+        let root = Path::new(root_str);
+        let target_dir = metadata["target_directory"].as_str()
+            .ok_or("missing Cargo target directory")?;
         let destination = Path::new(target_dir).join("diagram");
         let targets = Self::targets(&metadata)?;
         eprintln!("Reading Rust definitions and resolving calls in {}…", root.display());
@@ -67,7 +70,9 @@ impl Cli {
         let mut bytes = Vec::new();
         let read = child.stdout.take().unwrap().take(limit + 1).read_to_end(&mut bytes);
         let error = match read {
-            Ok(size) if size as u64 > limit => Some("cargo metadata exceeded the 64 MiB limit".into()),
+            Ok(size) if size as u64 > limit => {
+                Some("cargo metadata exceeded the 64 MiB limit".into())
+            }
             Err(error) => Some(format!("could not read cargo metadata: {error}")),
             Ok(_) => None,
         };
@@ -91,7 +96,8 @@ impl Cli {
                 });
                 if !library && !kinds.iter().any(|kind| kind == "bin") { continue; }
                 let name = target["name"].as_str().ok_or("missing Cargo target name")?.to_owned();
-                let path = PathBuf::from(target["src_path"].as_str().ok_or("missing Cargo source path")?);
+                let path_str = target["src_path"].as_str().ok_or("missing Cargo source path")?;
+                let path = PathBuf::from(path_str);
                 targets.push(Target { name, path, library });
             }
         }

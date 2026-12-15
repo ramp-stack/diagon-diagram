@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use crate::graph::{Method, Node};
+use crate::graph::{Kind, Method, Node};
 use super::Text;
 
 pub struct Card<'a> {
@@ -18,10 +18,10 @@ pub struct Card<'a> {
 }
 
 impl<'a> Card<'a> {
-    pub fn new(node: &'a Node, width: i32, labels: &HashMap<&str, String>) -> Self {
+    pub fn new(node: &'a Node, width: i32) -> Self {
+        let complexity = node.fields.len() + node.methods.len() + node.dependencies.len();
         let mut card = Self {
-            x: 0, y: 0, col: 0, height: 0, width,
-            api: node.api, complexity: node.fields.len() + node.methods.len() + node.dependencies.len(),
+            x: 0, y: 0, col: 0, height: 0, width, api: node.api, complexity,
             svg: String::new(), ports: Vec::new(), call_ports: HashMap::new(),
         };
         let label = Self::marked(&node.name, node.api);
@@ -42,20 +42,22 @@ impl<'a> Card<'a> {
         card.ports.push((&node.id, head_height / 2));
         card.height = head_height;
         if !node.fields.is_empty() {
-            card.divider();
+            Self::divider(&mut card.svg, card.height, width);
             card.height += 6;
             for field in &node.fields {
-                card.text(&Text::lines(&field.text, 59, &field.links, 0, "field-link"), "member", 17);
+                let lines = Text::lines(&field.text, 59, &field.links, 0, "field-link");
+                Self::write_text(&mut card.svg, &mut card.height, &lines, "member", 17);
             }
             card.height += 9;
         }
-        for method in &node.methods { card.method(node, method, labels); }
-        let outline = format!(r#"<rect class="outline" width="{width}" height="{}"/>"#, card.height);
+        for method in &node.methods { card.method(node, method); }
+        let height = card.height;
+        let outline = format!(r#"<rect class="outline" width="{width}" height="{height}"/>"#);
         card.svg.insert_str(0, &outline);
         card
     }
 
-    fn method(&mut self, node: &Node, method: &'a Method, labels: &HashMap<&str, String>) {
+    fn method(&mut self, node: &Node, method: &'a Method) {
         let mut signature = Self::marked(&method.signature, method.api);
         signature.push_str(" -> ");
         let offset = signature.len();
@@ -63,53 +65,85 @@ impl<'a> Card<'a> {
         let lines = Text::lines(&signature, 59, &method.output_links, offset, "return-link");
         let (top, width) = (self.height, self.width);
         let band = 12 + lines.len() as i32 * 17;
+        let band_mid = band / 2;
         let id = Text::id(&method.id);
         let (owner, name) = (Text::escape(&node.name), Text::escape(&method.name));
-        write!(self.svg, r#"<g id="{id}" class="method-definition"
-            data-type="{owner}" data-method="{name}">
-            <rect class="definition-band" y="{top}" width="{width}" height="{band}"/>"#).unwrap();
-        self.divider();
-        self.ports.push((&method.id, top + band / 2));
-        self.height += 7;
-        self.text(&lines, "member", 17);
+        let mut local_h = 0;
+        let mut inner = String::new();
+        Self::divider(&mut inner, 0, width);
+        write!(inner, r#"<rect class="definition-band" width="{width}" height="{band}"/>"#)
+            .unwrap();
+        local_h += 7;
+        Self::write_text(&mut inner, &mut local_h, &lines, "member", 17);
         if !method.description.is_empty() {
-            self.height += 3;
-            self.text(&Text::lines(&method.description, 59, &[], 0, ""), "method-description", 17);
+            local_h += 3;
+            let desc = Text::lines(&method.description, 59, &[], 0, "");
+            Self::write_text(&mut inner, &mut local_h, &desc, "method-description", 17);
         }
-        for (index, callee) in method.calls.iter().enumerate() {
-            self.call_ports.insert((&method.id, index), self.height + 9);
-            self.callee(callee, &labels[callee.as_str()]);
+        if let Some(code) = &method.body {
+            let classes: Vec<&str> = code.links.iter().zip(&code.kinds).map(|(link, &kind)| {
+                if kind == Kind::Call {
+                    if node.methods.iter().any(|m| m.id == link.target) { "intra-link" }
+                    else { "callee-link" }
+                } else {
+                    "construct-link"
+                }
+            }).collect();
+            let (code_lines, line_indices) = Text::code_lines(
+                &code.text, 74, &code.links, &classes,
+            );
+            for (i, &line_idx) in line_indices.iter().enumerate() {
+                self.call_ports.insert((&method.id, i), 8 + line_idx as i32 * 15 + 7);
+            }
+            let hit_w = width - 2;
+            let toggle_y = local_h;
+            write!(inner,
+                r#"<g class="code-toggle" role="button" tabindex="0" aria-expanded="false"
+                    data-method-id="{id}" transform="translate(0 {toggle_y})">
+                    <rect class="code-toggle-hit" x="1" width="{hit_w}" height="20"/>
+                    <text class="code-toggle-label" x="12" y="14">▸ Code</text>
+                </g>"#).unwrap();
+            local_h += 24;
+            let code_y = local_h;
+            let code_h = 14 + code_lines.len() as i32 * 15;
+            write!(inner,
+                r#"<g class="method-code" data-code-y="{code_y}" data-code-height="{code_h}"
+                    transform="translate(0 {code_y})" style="display:none">
+                    <rect class="code-bg" x="1" width="{hit_w}" height="{code_h}"/>"#).unwrap();
+            for (idx, line) in code_lines.iter().enumerate() {
+                let y = 8 + idx as i32 * 15 + 11;
+                write!(inner,
+                    r#"<text class="code-line" x="12" y="{y}" xml:space="preserve">{line}</text>"#
+                ).unwrap();
+            }
+            inner.push_str("</g>");
+            local_h += 4;
+        } else {
+            local_h += 9;
         }
-        self.height += 9;
-        self.svg.push_str("</g>");
-    }
-
-    fn callee(&mut self, callee: &str, label: &str) {
-        let lines = Text::lines(&format!("→ {label}"), 67, &[], 0, "");
-        let (id, top, width) = (Text::id(callee), self.height, self.width - 2);
-        let height = lines.len() as i32 * 16;
-        write!(self.svg, r##"<a class="callee-link" href="#{id}" data-definition="{id}" tabindex="0">
-            <rect class="callee-hit" x="1" y="{top}" width="{width}"
-                height="{height}"/>"##).unwrap();
-        self.text(&lines, "call-note", 16);
-        self.svg.push_str("</a>");
+        self.ports.push((&method.id, top + band_mid));
+        write!(self.svg,
+            r#"<g id="{id}" class="method-definition" data-type="{owner}" data-method="{name}"
+                data-base-y="{top}" data-base-height="{local_h}" data-port-y="{band_mid}"
+                transform="translate(0 {top})">{inner}</g>"#).unwrap();
+        self.height += local_h;
     }
 
     fn marked(label: &str, public: bool) -> String {
-        if public && !label.starts_with("[API]") { format!("[API] {label}") } else { label.to_owned() }
+        if public && !label.starts_with("[API]") { format!("[API] {label}") }
+        else { label.to_owned() }
     }
 
-    fn divider(&mut self) {
-        let (y, width) = (self.height, self.width);
-        write!(self.svg, r#"<path class="rule" d="M0 {y}H{width}"/>"#).unwrap();
+    fn divider(svg: &mut String, y: i32, width: i32) {
+        write!(svg, r#"<path class="rule" d="M0 {y}H{width}"/>"#).unwrap();
     }
 
-    fn text(&mut self, lines: &[String], class: &str, step: i32) {
+    fn write_text(svg: &mut String, height: &mut i32, lines: &[String], class: &str, step: i32) {
         for line in lines {
-            let y = self.height + step - 3;
-            write!(self.svg, r#"<text class="{class}" x="12" y="{y}"
+            let y = *height + step - 3;
+            write!(svg, r#"<text class="{class}" x="12" y="{y}"
                 xml:space="preserve">{line}</text>"#).unwrap();
-            self.height += step;
+            *height += step;
         }
     }
 }

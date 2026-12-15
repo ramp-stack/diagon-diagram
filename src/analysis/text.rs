@@ -1,9 +1,9 @@
 use proc_macro2::Span;
-use std::fs;
-use std::io;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{GenericArgument, Ident, Path, PathArguments, Type, TypePath};
+use std::fs;
+use std::io;
 
 use super::discovery::{Location, Module};
 use super::resolve::Resolver;
@@ -114,8 +114,7 @@ impl<'ast> Visit<'ast> for Tokens {
             self.names.push((last.ident.clone(), 0));
             if self.success && last.ident == "Result"
                 && let PathArguments::AngleBracketed(args) = &last.arguments
-                && let Some(GenericArgument::Type(value)) = args.args.first()
-            {
+                && let Some(GenericArgument::Type(value)) = args.args.first() {
                 self.visit_type(value);
             } else {
                 visit::visit_type_path(self, path);

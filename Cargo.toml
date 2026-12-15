@@ -1,6 +1,6 @@
 [package]
 name = "diagon-diagram"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 description = "Generate a navigable diagram of a Rust workspace's types and calls"
 license = "BSD-3-Clause"
